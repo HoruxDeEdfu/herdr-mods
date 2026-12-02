@@ -26,6 +26,8 @@ const PROFILES = () => `${appHome()}/mods/git-panel/.accounts.json`;
 const EMAIL = /^[^\s@<>]+@[^\s@<>]+$/;
 const basename = (p) => (p ?? "").split(/[\\/]/).filter(Boolean).pop() ?? p;
 const PAGE = 200, LOG_MAX = 200;
+// Longer than any read's own timeout (30 s): past it, a refresh's task was dropped, not slow.
+const STUCK_MS = 45000;
 
 function location() {
   const space = spaces().find((s) => s.active), f = focused();
@@ -199,7 +201,9 @@ export default class GitPanel extends View {
     const now = Date.now(), visible = this.visible();
     if (this.banner && this.banner.level !== "block" && now - this.banner.at > 9000) { this.banner = null; cx.notify(); }
     if (this.tab === "history" && visible && !this.history.done && (this.historyEnd ?? 0) >= this.history.commits.length - 20) this.moreHistory(cx);
-    if (this.loading || this.op) return;
+    // A new space or pane is followed even when nothing redraws the panel (hidden, unfocused window).
+    if (!this.op && this.contextKey() !== this.ctxKey) { this.refresh(cx); return; }
+    if (this.isLoading(now) || this.op) return;
     if (this.autoFetchTick(now, cx)) return;
     const remote = Boolean(this.context().on);
     // Hidden, file events still refresh (more slowly): the tab bar's Git badge reads the result.
@@ -208,28 +212,36 @@ export default class GitPanel extends View {
     if (now - this.lastRefresh >= every) this.refresh(cx);
   }
 
+  /** A refresh is running, unless it has been silent so long that its host task was dropped
+   *  (a cancelled task's promise never settles, so its `finally` never clears the flag). */
+  isLoading(now = Date.now()) { return this.loading && now - this.loadingSince < STUCK_MS; }
+
   refresh(cx, { history = false } = {}) {
-    if (this.loading) { this.again = true; return; }
-    const c = this.context(), key = JSON.stringify(c);
-    if (key !== this.ctxKey) {
+    const c = this.context(), key = JSON.stringify(c), moved = key !== this.ctxKey;
+    // Another space or pane doesn't wait for the last repository's refresh: that one is dropped.
+    if (this.isLoading() && !moved) { this.again = true; return; }
+    if (moved) {
       this.ctxKey = key; this.data = null; this.error = null; this.selectedRef = null;
-      this.history = { ...this.history, commits: [], done: false, selected: null, detail: null, fp: null };
+      this.history = { ...this.history, commits: [], done: false, loading: false, selected: null, detail: null, fp: null };
       if (this.sheet && !this.sheet.running) this.sheet = null;
     }
-    if (!c.cwd) { this.error = "No hay carpeta activa en este espacio."; return; }
-    this.loading = true; this.lastRefresh = Date.now();
+    const gen = this.refreshGen = (this.refreshGen ?? 0) + 1;
+    const current = () => gen === this.refreshGen && this.contextKey() === key;
+    if (!c.cwd) { this.loading = false; this.error = "No hay carpeta activa en este espacio."; return; }
+    this.loading = true; this.again = false; this.loadingSince = this.lastRefresh = Date.now();
     cx.spawn(async (cx) => {
       try {
         const git = this.git(c.on);
         const repo = await Q.detect(git, c.cwd);
-        if (this.contextKey() !== key) return;
+        if (!current()) return;
         if (!repo) { this.data = null; this.error = "notrepo"; this.unwatch(); this.publish(null); return; }
         const [status, refs, ops, worktrees, remotes, drafts] = await Promise.all([
           Q.status(git, repo.root), Q.refs(git, repo.root), Q.inProgress(git, repo.root, this.exists(c.on)),
           Q.worktrees(git, repo.root), Q.remotes(git, repo.root), this.readDrafts(c.on, repo.root)]);
-        if (this.contextKey() !== key) return;
+        if (!current()) return;
         const [staged, unstaged, account] = await Promise.all([Q.numstat(git, repo.root, true), Q.numstat(git, repo.root, false), this.readAccount(git, repo.root, remotes, c.on)]);
         const rebase = ops.includes("rebase") ? await Q.rebaseInfo(git, repo.root, (p) => readTextFile(p, { on: c.on })).catch(() => null) : null;
+        if (!current()) return;
         this.data = { on: c.on, repo, status, refs, ops, worktrees, remotes, drafts, account, rebase, numstat: { staged, unstaged } };
         this.publish(F.summaryFor(this.data));
         this.syncChangeSelection(cx);
@@ -237,12 +249,15 @@ export default class GitPanel extends View {
         this.error = null;
         const fp = JSON.stringify([repo.root, status.oid, status.head, refs.map((r) => r.ref + r.oid)]);
         if (history || fp !== this.history.fp) { this.history.fp = fp; await this.loadHistory(cx, true); }
-        this.watch(repo, c.on, cx);
+        if (current()) this.watch(repo, c.on, cx);
       } catch (e) {
-        if (this.contextKey() === key) this.error = explain(e);
+        if (current()) this.error = explain(e);
       } finally {
-        this.loading = false; this.lastRefresh = Date.now();
-        if (this.again) { this.again = false; this.refresh(cx); }
+        // A refresh that was replaced leaves the flags to the one that replaced it.
+        if (gen === this.refreshGen) {
+          this.loading = false; this.lastRefresh = Date.now();
+          if (this.again) { this.again = false; this.refresh(cx); }
+        }
         cx.notify();
       }
     });
@@ -283,9 +298,9 @@ export default class GitPanel extends View {
   // ---------- history ----------
   async loadHistory(cx, reset) {
     const d = this.data;
-    if (!d || this.history.loading) return;
     const h = this.history;
-    h.loading = true;
+    if (!d || (h.loading && Date.now() - h.loadingSince < STUCK_MS)) return;
+    h.loading = true; h.loadingSince = Date.now();
     try {
       const skip = reset ? 0 : h.commits.length;
       const page = await Q.log(this.git(d.on), d.repo.root, { skip, limit: PAGE, all: h.all });
@@ -304,7 +319,7 @@ export default class GitPanel extends View {
   }
 
   moreHistory(cx) {
-    if (this.history.done || this.history.loading) return;
+    if (this.history.done || (this.history.loading && Date.now() - this.history.loadingSince < STUCK_MS)) return;
     cx.spawn(async (cx) => this.loadHistory(cx, false));
   }
 
