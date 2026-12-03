@@ -4,7 +4,7 @@
 // Tabs belong to the space and come back after a restart; unsaved edits are kept
 // as drafts in .drafts/ until saved or discarded.
 import { View, div, svg, image } from "gpui-kit";
-import { v_flex, h_flex, Editor, EditorState, ScrollHandle, Scrollbar, v_virtual_list, TextView } from "gpui-base";
+import { v_flex, h_flex, Editor, EditorState, ScrollHandle, Scrollbar, v_virtual_list, TextView, InputState, Input } from "gpui-base";
 import { spaces, readTextFile, writeTextFile, watchFolder, nextCommand, theme, settings, shared, setShared, home, exec, window, props, openOverlay } from "herdr";
 import { location, locationKey, languageOf, directory, PER_FOLDER, TOTAL } from "./tree.js";
 import { lineDiff } from "./diff.js";
@@ -12,6 +12,7 @@ import { loadDrafts, saveDrafts } from "./drafts.js";
 import { isImage, loadImage, dropFile, heartbeat, sweep, clearOwn, formatBytes } from "./images.js";
 import { renderMenu, menuHeight, PICK } from "./menu.js";
 import { blobId, knownArgs, folderOf } from "./gitblob.js"; // git-panel integration
+import { badName, create } from "./create.js";
 import { createHash } from "crypto";
 import { Buffer } from "buffer";
 
@@ -480,7 +481,13 @@ export default class CodeFiles extends View {
   entryMenu({ path, on, dir, mark, tab }, cx) {
     const local = !on, rel = this.relative(path), git = !dir && !isImage(path) && (mark === "M" || mark === "A" || mark === "U");
     const remoteHint = "Not available for files on another machine";
+    // New file / folder: inside a folder, or beside a file (not from a tab).
+    const where = dir ? path : folderOf(path);
     const items = [
+      ...(tab ? [] : [
+        { id: "new-file", label: "New file…", disabled: !local, hint: local ? undefined : remoteHint, run: cx => this.askCreate(where, false, cx) },
+        { id: "new-folder", label: "New folder…", disabled: !local, hint: local ? undefined : remoteHint, run: cx => this.askCreate(where, true, cx) },
+        { id: "s0", sep: true }]),
       { id: "reveal", label: revealLabel(), disabled: !local, hint: local ? undefined : remoteHint, run: cx => this.reveal(path, cx) },
       { id: "open-default", label: dir ? "Open folder" : "Open with default app", disabled: !local, hint: local ? undefined : remoteHint, run: cx => this.openDefault(path, cx) },
       { id: "s1", sep: true },
@@ -493,6 +500,68 @@ export default class CodeFiles extends View {
     if (tab?.image) items.push({ id: "reload", label: "Reload image", run: cx => { this.loadImageBuf(tab, cx); } });
     if (tab) items.push({ id: "s3", sep: true }, { id: "close", label: "Close tab", run: cx => this.requestClose(tab, cx) });
     this.openMenu(basename(path), items, cx);
+  }
+
+  // ---------- new files and folders ----------
+
+  askCreate(dir, folder, cx) {
+    if (this.on || !dir) return;
+    const input = InputState.new({ value: "" });
+    this.creating = { dir, folder, input, error: null, busy: false };
+    input.on("change", (_e, cx) => { if (this.creating) this.creating.error = null; cx.notify(); });
+    input.on("submit", (_e, cx) => this.doCreate(cx));
+    input.focus();
+    cx.timer.after(100, () => input.focus());
+    cx.notify();
+  }
+
+  doCreate(cx) {
+    const c = this.creating;
+    if (!c || c.busy) return;
+    const name = c.input.value();
+    const bad = badName(name);
+    if (bad) { c.error = bad; cx.notify(); return; }
+    c.busy = true;
+    cx.notify();
+    cx.spawn(async cx => {
+      try {
+        const path = await create(c.dir, name, c.folder);
+        this.creating = null;
+        // Unfold the folders down to it, so it shows in the tree.
+        const rel = path.startsWith(this.root + "/") ? path.slice(this.root.length + 1) : null;
+        if (rel) {
+          const parts = rel.split("/");
+          for (let i = 1; i < parts.length + (c.folder ? 1 : 0); i++) {
+            const f = parts.slice(0, i).join("/");
+            if (!this.folders.has(f)) this.toggle(f, cx);
+          }
+        }
+        this.refresh(cx);
+        if (!c.folder) { const buf = this.open(path, null, cx); buf.mode = "edit"; this.handle.focus(); }
+        this.notice(`${c.folder ? "Folder" : "File"} created`, "success");
+      } catch (e) {
+        if (this.creating === c) { c.error = String(e?.message ?? e).replace(/^Error:\s*/, ""); c.busy = false; }
+      }
+      cx.notify();
+    });
+  }
+
+  createDialog(t) {
+    const c = this.creating;
+    if (!c) return null;
+    const where = this.relative(c.dir) === c.dir ? c.dir.split(/[\\/]/).pop() : this.root === c.dir ? (this.root.split(/[\\/]/).pop() ?? "") : this.relative(c.dir);
+    const cancel = cx => { this.creating = null; cx.notify(); };
+    return div().absolute().inset_0().flex().items_center().justify_center().p(16)
+      .child(div().absolute().inset_0().bg(t.canvas).opacity(0.7).on_mouse_down("left", (_e, cx) => cancel(cx)))
+      .child(v_flex().id("cf-create").max_w(380).w_full().p(16).gap(8).rounded(10).border_1().border_color(t.border).bg(t.popover).shadow_lg()
+        .on_key_down((e, cx) => { if (e.key === "escape") { cancel(cx); cx.stop_propagation(); } })
+        .child(div().font_semibold().text_size(13).child(c.folder ? "New folder" : "New file"))
+        .child(div().text_size(12).text_color(t.muted).truncate().child(`In ${where || "this folder"}`))
+        .child(Input.new(c.input).h(32).px(9).rounded(7).border_1().border_color(c.error ? t.ansi1 : t.accent).bg(t.background).text_size(12.5))
+        .child(div().text_size(11.5).text_color(c.error ? t.ansi1 : t.dim).child(c.error ?? (c.folder ? "Use / to make folders inside folders" : "Use / to put it in new folders, e.g. src/util.py")))
+        .child(h_flex().pt(4).gap(8).justify_end()
+          .child(this.button("cf-create-cancel", "Cancel", t, cancel))
+          .child(this.button("cf-create-ok", c.busy ? "Creating…" : "Create", t, cx => this.doCreate(cx), "primary"))));
   }
 
   relative(path) {
@@ -568,7 +637,16 @@ export default class CodeFiles extends View {
   }
 
   tree(t, active) {
-    return v_flex().id("files-tree").size_full().min_h(0).overflow_y_scrollbar().p(6).children(this.rows("", 0, [], t, active))
+    return v_flex().id("files-tree").size_full().min_h(0).overflow_y_scrollbar().p(6)
+      // Right-click below the files: new file or folder at the top.
+      .on_mouse_down("right", (_e, cx) => {
+        if (!this.root) return;
+        const local = !this.on, hint = local ? undefined : "Not available for files on another machine";
+        this.openMenu(this.root.split(/[\\/]/).pop(), [
+          { id: "new-file", label: "New file…", disabled: !local, hint, run: cx => this.askCreate(this.root, false, cx) },
+          { id: "new-folder", label: "New folder…", disabled: !local, hint, run: cx => this.askCreate(this.root, true, cx) }], cx);
+      })
+      .children(this.rows("", 0, [], t, active))
       .when(Boolean(this.error) || !this.entries.get("")?.length, el => el.child(div().p(8).text_size(12).text_color(t.dim).child(this.error || (this.loading ? "Loading files…" : this.root ? "No files" : "No folder"))))
       .when(this.limited, el => el.child(div().p(8).text_size(11).text_color(t.dim).child("File list limited to 500 entries per folder and 5,000 total")));
   }
@@ -599,6 +677,13 @@ export default class CodeFiles extends View {
     const bg = kind === "primary" ? t.solid : t.raised, fg = kind === "primary" ? t.solid_foreground : kind === "danger" ? t.ansi1 : t.foreground;
     return div().id(id).h(24).px(10).flex_none().flex().items_center().rounded(6).border_1().border_color(kind === "primary" ? bg : t.input).bg(bg).text_color(fg)
       .text_size(12).cursor_pointer().hover(s => s.opacity(0.88)).on_click((_e, cx) => { cx.stop_propagation(); onClick(cx); }).child(label);
+  }
+
+  iconButton(id, icon, hint, t, onClick) {
+    return div().id(id).w(24).h(24).flex_none().flex().items_center().justify_center().rounded(6).cursor_pointer()
+      .text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground)).tooltip(hint)
+      .on_click((_e, cx) => { cx.stop_propagation(); onClick(cx); })
+      .child(svg(`mods/code-files/${icon}.svg`).size(14));
   }
 
   banner(t, buf) {
@@ -755,7 +840,7 @@ export default class CodeFiles extends View {
       .on_action("code_files_close_tab", (_e, cx) => { if (!this.confirm) this.requestClose(this.activeBuffer(), cx); cx.stop_propagation(); })
       .on_size_change((size, cx) => { if (Math.abs(size.width - this.width) > 1) { this.width = size.width; cx.notify(); } })
       .on_key_down((e, cx) => {
-        if (this.confirm) return;
+        if (this.confirm || this.creating) return;
         if (e.keystroke === "cmd-w") { this.requestClose(this.activeBuffer(), cx); cx.stop_propagation(); return; }
         if (e.keystroke === "cmd-s" || e.keystroke === "ctrl-s") { this.save(this.activeBuffer(), cx); cx.stop_propagation(); }
         // Ctrl+E is end-of-line on macOS: there only Cmd+E switches.
@@ -772,12 +857,16 @@ export default class CodeFiles extends View {
         .child(div().font_semibold().child("Files"))
         .when(dirty > 0, el => el.child(div().px(5).py(1).rounded(4).border_1().border_color(t.border).text_size(10).text_color(t.accent).child(`${dirty} unsaved`)))
         .child(div().flex_1().min_w(0).truncate().text_right().text_size(12).text_color(t.dim).child(this.root?.split(/[\\/]/).pop() ?? ""))
+        .when(showTree && Boolean(this.root) && !this.on, el => el.child(h_flex().flex_none().gap(2)
+          .child(this.iconButton("cf-new-file", "file-plus", "New file", t, cx => this.askCreate(this.root, false, cx)))
+          .child(this.iconButton("cf-new-folder", "folder-plus", "New folder", t, cx => this.askCreate(this.root, true, cx)))))
         .when(Boolean(buf?.state), el => el.child(this.modeSwitch(t, buf)))
         .when(Boolean(buf?.state) && !buf?.readonly && (buf?.mode === "edit" || buf?.dirty), el => el.child(this.button("cf-save", buf?.saving ? "Saving…" : "Save", t, cx => this.save(buf, cx), buf?.dirty && !buf?.conflict ? "primary" : undefined))))
       .child(h_flex().flex_1().items_start().min_h(0).min_w(0)
         .when(showTree, el => el.child(div().h_full().min_h(0).when(treeOnly, d => d.flex_1()).when(!treeOnly, d => d.w(TREE_WIDTH).flex_none().border_r(1).border_color(t.border)).child(this.tree(t, buf?.path))))
         .when(!treeOnly, el => el.child(this.editorArea(t, s, buf))))
       .child(this.status(t, buf) ?? div())
-      .child(this.dialog(t) ?? div());
+      .child(this.dialog(t) ?? div())
+      .child(this.createDialog(t) ?? div());
   }
 }
