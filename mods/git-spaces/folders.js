@@ -101,3 +101,23 @@ export function reorder(folderId, overId) {
   list.splice(to, 0, list.splice(from, 1)[0]);
   save(list);
 }
+
+// One place up (d = -1) or down (d = 1) among the folders of its machine.
+export function shift(folderId, d) {
+  const list = [...folders()];
+  const at = list.findIndex((f) => f.id === folderId);
+  if (at === -1) return;
+  const m = list[at].machine ?? null;
+  let to = at + d;
+  while (to >= 0 && to < list.length && (list[to].machine ?? null) !== m) to += d;
+  if (to < 0 || to >= list.length) return;
+  [list[at], list[to]] = [list[to], list[at]];
+  save(list);
+}
+
+// Where a folder stands among those of its machine: { first, last }.
+export function edges(folderId) {
+  const f = folders().find((x) => x.id === folderId);
+  const mine = folders().filter((x) => (x.machine ?? null) === (f?.machine ?? null));
+  return { first: mine[0]?.id === folderId, last: mine[mine.length - 1]?.id === folderId };
+}

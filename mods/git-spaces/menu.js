@@ -6,7 +6,7 @@
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { run, props, closeOverlay, openOverlay, theme, keys, spaces, panes, exec, window, shared } from "herdr";
-import { folders, folderOf, moveTo, createWith, rename, ungroup } from "./folders.js";
+import { folders, folderOf, moveTo, createWith, rename, ungroup, shift, edges } from "./folders.js";
 
 // Where a space is now: its first terminal's live folder, else where it was made.
 function place(s) {
@@ -39,10 +39,12 @@ export const newFolder = () => promptFor({ pick: true });
 // A space's folder choices (its "Add to folder" submenu), or a folder's own menu.
 function folderItems() {
   const fm = props()?.folderMenu;
-  if (fm) return [
+  if (fm) { const e = edges(fm.id); return [
     ["Rename folder", "folder-rename", { id: fm.id }, "square-pen"],
+    ["Move up", "folder-up", { id: fm.id }, "mods/git-spaces/chevron-up.svg", { disabled: e.first }],
+    ["Move down", "folder-down", { id: fm.id }, "chevron-down", { disabled: e.last }],
     ["Ungroup", "folder-ungroup", { id: fm.id }, "x", { hint: "Takes the folder away; its spaces stay" }],
-  ];
+  ]; }
   const id = props()?.spaceMenu?.id;
   const s = spaces().find((x) => x.id === id);
   const mine = folderOf(id);
@@ -123,6 +125,8 @@ function choose(view, i) {
   if (it[1] === "folder-new") return promptFor({ space: it[2].space });
   if (it[1] === "folder-rename") return promptFor({ rename: it[2].id });
   if (it[1] === "folder-ungroup") return ungroup(it[2].id);
+  if (it[1] === "folder-up") return shift(it[2].id, -1);
+  if (it[1] === "folder-down") return shift(it[2].id, 1);
   if (it[1] === "reveal") reveal(it[2].folder);
   else if (it[1] === "worktree") openOverlay({ mod: "worktree", kind: "dialog", ...(it[2].action === "open" ? { width: 560, height: 480 } : { width: 440, height: 260 }), props: it[2] });
   else run(it[1], it[2]);
@@ -154,7 +158,7 @@ export function renderSpaceMenu(view) {
       const off = Boolean(it[4]?.disabled);
       const opens = it[1] === "folders";
       return v_flex()
-        .when(i > 0 && (it[1] === "space.close" || it[1] === "folder-new"), (el) => el.child(div().mx(7).my(4).h(1).bg(t.border)))
+        .when(i > 0 && (it[1] === "space.close" || it[1] === "folder-new" || it[1] === "folder-ungroup"), (el) => el.child(div().mx(7).my(4).h(1).bg(t.border)))
         .child(h_flex().id(`smi-${i}`).h(31).px(8).gap(9).rounded(7).items_center().justify_between()
           .text_color(off ? t.dim : t.foreground)
           .when(Boolean(it[4]?.hint), (el) => el.tooltip(it[4].hint))
@@ -169,7 +173,7 @@ export function renderSpaceMenu(view) {
               cx.notify();
             })
             .on_click((_e, cx) => { choose(view, i); cx.notify(); }))
-          .child(svg(`mods/workspace-chrome/${it[3]}.svg`).size(14).flex_none().text_color(off ? t.dim : t.muted))
+          .child(svg(it[3].includes("/") ? it[3] : `mods/workspace-chrome/${it[3]}.svg`).size(14).flex_none().text_color(off ? t.dim : t.muted))
           .child(div().flex_1().child(it[4]?.label ?? it[0]))
           .child(opens ? svg("mods/workspace-chrome/chevron-right.svg").size(11).flex_none().text_color(t.dim)
             : div().text_size(11).text_color(t.dim).child(it[1].startsWith("folder") || it[1] === "reveal" ? "" : shortcut(it[1], it[2]))));

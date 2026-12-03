@@ -459,7 +459,12 @@ export default class Spaces extends View {
     const head = h_flex().id(`folder-${f.id}`).relative().h(26).flex_none().items_center().rounded(collapsed ? 6 : 7)
       .text_size(11.5).text_color(t.muted).cursor_pointer()
       .when(!target, (el) => el.hover((s) => s.bg(t.hover)))
-      .when(target, (el) => el.bg(t.selected).child(div().absolute().left(0).right(0).bottom(0).h(2).bg(t.accent)))
+      .when(target, (el) => {
+        // The line shows where the dragged folder lands: above when it comes from below.
+        const ids = folders().map((x) => x.id), from = ids.indexOf(source?.slice?.(7)), to = ids.indexOf(f.id);
+        const line = div().absolute().left(0).right(0).h(2).bg(t.accent);
+        return el.bg(t.selected).child(source?.startsWith?.("folder:") && from > to ? line.top(0) : line.bottom(0));
+      })
       .when(this.pressed === tag && this.over !== tag, (el) => el.opacity(0.5))
       .on_mouse_down("left", () => { this.pressed = tag; this.over = tag; })
       .on_mouse_move((_e, cx) => {
@@ -539,6 +544,12 @@ export default class Spaces extends View {
         this.over = w.id;
       })
       .on_mouse_move((_e, cx) => {
+        // git-spaces: a folder dragged over another folder's spaces lands on that folder.
+        if (this.pressed?.startsWith?.("folder:")) {
+          const over = folder && `folder:${folder}` !== this.pressed ? `folder:${folder}` : null;
+          if (this.over !== over) { this.over = over; cx.notify(); }
+          return;
+        }
         const source = spaces().find(s => s.id === this.pressed);
         const over = source && (source.machine ?? null) === (w.machine ?? null) ? w.id : null;
         if (this.pressed !== null && this.over !== over) {
@@ -551,7 +562,9 @@ export default class Spaces extends View {
         const over = this.over;
         this.pressed = null;
         this.over = null;
-        if (from !== null && !from.startsWith?.("folder:") && over === w.id && from !== w.id) {
+        if (from?.startsWith?.("folder:")) {
+          if (over?.startsWith?.("folder:")) reorder(from.slice(7), over.slice(7));
+        } else if (from !== null && over === w.id && from !== w.id) {
           // git-spaces: dropped among a folder's spaces, it joins that folder there;
           // among loose ones, it leaves its folder.
           const f = folder ? folders().find((x) => x.id === folder) : null;
