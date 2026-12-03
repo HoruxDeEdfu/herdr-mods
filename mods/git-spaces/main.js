@@ -11,7 +11,8 @@ import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { spaces, machines, panes, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout, readTextFile, props } from "herdr";
 import { readStatus, markerArgs, opFrom, opBadge } from "./gitstate.js"; // git-spaces
-import { initSpaceMenu, renderSpaceMenu } from "./menu.js"; // git-spaces
+import { initSpaceMenu, renderSpaceMenu, initFolderPrompt, renderFolderPrompt, newFolder } from "./menu.js"; // git-spaces
+import { folders, tidy, moveTo, toggle, reorder } from "./folders.js"; // git-spaces
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -61,7 +62,8 @@ export function tone(t, status) {
 export default class Spaces extends View {
   init(_props, cx) {
     // git-spaces: a popup copy of this mod draws a space's right-click menu and nothing else.
-    if (props()?.spaceMenu) { initSpaceMenu(this, cx); return; }
+    if (props()?.spaceMenu || props()?.folderMenu) { initSpaceMenu(this, cx); return; }
+    if (props()?.folderPrompt) { initFolderPrompt(this, cx); return; }
     this.git = {}; // where() -> { name, branch, ahead, behind, repo, linked }, null: not a repo
     this.checked = {}; // where() -> when it was last looked at
     this.unsure = new Set(); // where()s git couldn't answer for (a machine away)
@@ -147,7 +149,7 @@ export default class Spaces extends View {
 
   refreshMachines(cx) {
     cx.spawn(async cx => {
-      try { const r = await hc(["machine", "ls", "--json"]); if (r.code === 0) this.machines = (JSON.parse(r.stdout).machines ?? []).filter((m) => !m.temporary); } catch {}
+      try { const r = await hc(["machine", "ls", "--json"]); if (r.code === 0) { this.machines = (JSON.parse(r.stdout).machines ?? []).filter((m) => !m.temporary); this.machinesKnown = true; } } catch {}
       cx.notify();
     });
   }
@@ -326,6 +328,19 @@ export default class Spaces extends View {
       const kids = list.filter((k) => nested(k) && k.g.repo === r.g.repo);
       kids.forEach((k, n) => out.push({ ...k, tree: n === kids.length - 1 ? "└─" : "├─" }));
     }
+    // git-spaces: folders first, in their order, each space where its folder lists it
+    // (a worktree goes with its checkout); then the spaces in no folder.
+    const fs = folders();
+    const units = [];
+    for (const r of out) if (r.tree && units.length) units[units.length - 1].push(r); else units.push([r]);
+    const spot = (u) => {
+      for (const r of u) for (let n = 0; n < fs.length; n++) { const at = fs[n].spaces.indexOf(r.w.id); if (at !== -1) return [n, at, fs[n].id]; }
+      return [fs.length, 0, null];
+    };
+    const placed2 = units.map((u, k) => ({ u, k, s: spot(u) }))
+      .sort((a, b) => a.s[0] - b.s[0] || a.s[1] - b.s[1] || a.k - b.k);
+    out.length = 0;
+    for (const { u, s } of placed2) for (const r of u) out.push({ ...r, folder: s[2] });
     // Simulate the batch so later indexes include earlier moves. An attempted
     // write can lose a sync conflict: allow the echo to settle before retrying.
     const order = sp.map(w => w.id);
@@ -351,7 +366,8 @@ export default class Spaces extends View {
   // The rows, under a header per machine once one isn't this computer.
   grouped(t, collapsed) {
     const rows = this.ordered();
-    const draw = (r) => (collapsed ? this.compact(r, t) : this.row(r, t));
+    const draw0 = (r) => (collapsed ? this.compact(r, t) : this.row(r, t));
+    const drawAll = (list) => this.withFolders(list, t, collapsed, draw0);
     const remote = [...new Set([...rows.map(r => r.w.machine).filter(Boolean), ...this.machines.map(m => m.name), ...Object.keys(this.reconnecting)])].sort();
     const loading = m => {
       const layout = machines().find(k => k.name === m)?.layout;
@@ -359,7 +375,7 @@ export default class Spaces extends View {
         || spaces().some(s => (s.machine ?? null) === m && !this.shown.has(s.id));
     };
     const loadingRow = m => h_flex().id(`machine-loading-${m ?? "local"}`).h(28).flex_none().px(collapsed ? 0 : 8).items_center().when(collapsed, el => el.justify_center()).text_size(12).text_color(t.dim).child(collapsed ? "…" : "Loading…");
-    if (!remote.length) return loading(null) && !rows.length ? [loadingRow(null)] : rows.map(draw);
+    if (!remote.length) return loading(null) && !rows.length ? [loadingRow(null)] : drawAll(rows);
     const machineNames = [null, ...remote];
     return machineNames.flatMap((m) => {
       const mine = rows.filter((r) => (r.w.machine ?? null) === m);
@@ -412,8 +428,61 @@ export default class Spaces extends View {
             .text_size(11).text_color(t.foreground).bg(t.raised).cursor_pointer().hover(s => s.bg(t.hover))
             .on_click((_e, cx) => { cx.stop_propagation(); cx.write_to_clipboard(login); this.copiedLogin = login; cx.notify(); })
             .child(this.copiedLogin === login ? "Copied" : "Copy")))] : [];
-      return [cell(head), ...guidance, ...(folded ? [] : mine.length ? mine.map(draw) : [loading(m) ? loadingRow(m) : cell(empty)])];
+      return [cell(head), ...guidance, ...(folded ? [] : mine.length ? drawAll(mine) : [loading(m) ? loadingRow(m) : cell(empty)])];
     });
+  }
+
+  // git-spaces: each folder's header before its spaces. A folded folder still
+  // shows the space you're in.
+  withFolders(rows, t, collapsed, draw) {
+    const fs = new Map(folders().map((f) => [f.id, f]));
+    const out = [];
+    let last = null;
+    for (const r of rows) {
+      const f = r.folder ? fs.get(r.folder) : null;
+      if (f && f.id !== last) out.push(this.folderHead(f, rows.filter((x) => x.folder === f.id), t, collapsed));
+      if (!f && last && !collapsed) out.push(div().h(6).flex_none());
+      last = f?.id ?? null;
+      if (f?.folded && !r.w.active) continue;
+      out.push(draw(r));
+    }
+    return out;
+  }
+
+  folderHead(f, members, t, collapsed) {
+    const tag = `folder:${f.id}`;
+    const source = this.pressed;
+    const sourceSpace = source && !source.startsWith?.("folder:") ? spaces().find((s) => s.id === source) : null;
+    const accepts = (sourceSpace && (sourceSpace.machine ?? null) === (f.machine ?? null)) || (source?.startsWith?.("folder:") && source !== tag);
+    const target = this.over === tag && accepts;
+    const count = new Set(members.map((r) => r.w.id)).size;
+    const head = h_flex().id(`folder-${f.id}`).relative().h(26).flex_none().items_center().rounded(collapsed ? 6 : 7)
+      .text_size(11.5).text_color(t.muted).cursor_pointer()
+      .when(!target, (el) => el.hover((s) => s.bg(t.hover)))
+      .when(target, (el) => el.bg(t.selected).child(div().absolute().left(0).right(0).bottom(0).h(2).bg(t.accent)))
+      .when(this.pressed === tag && this.over !== tag, (el) => el.opacity(0.5))
+      .on_mouse_down("left", () => { this.pressed = tag; this.over = tag; })
+      .on_mouse_move((_e, cx) => {
+        if (this.pressed === null) return;
+        const over = accepts || this.pressed === tag ? tag : null;
+        if (this.over !== over) { this.over = over; cx.notify(); }
+      })
+      .on_mouse_up("left", (_e, cx) => {
+        const from = this.pressed, over = this.over;
+        this.pressed = null; this.over = null;
+        if (from === tag) toggle(f.id);
+        else if (over === tag && from?.startsWith?.("folder:")) reorder(from.slice(7), f.id);
+        else if (over === tag && from) moveTo(from, f.id);
+        cx.notify();
+      })
+      .on_mouse_down("right", () => openOverlay({ mod: "git-spaces", kind: "popup", width: 200, height: 120, props: { folderMenu: { id: f.id } } }));
+    if (collapsed) return railCell(head.w(RAIL_CELL).mt(4).justify_center().tooltip(`${f.name} · ${count}${f.folded ? " · folded" : ""}`)
+      .child(svg("mods/workspace-chrome/folder.svg").size(13).text_color(f.folded ? t.dim : t.muted)));
+    return head.mt(4).px(8).gap(7)
+      .child(svg(`mods/workspace-chrome/chevron-${f.folded ? "right" : "down"}.svg`).size(11).flex_none().text_color(t.dim))
+      .child(svg("mods/workspace-chrome/folder.svg").size(13).flex_none())
+      .child(div().flex_1().min_w(0).truncate().child(f.name))
+      .child(div().flex_none().text_size(11).text_color(t.dim).child(String(count)));
   }
 
   // Only what's unusual, after the name: "herdr \u00b7 spike \u21912 \u21931". The repo or
@@ -442,7 +511,7 @@ export default class Spaces extends View {
       .when(g.behind > 0, (el) => el.child(div().flex_none().text_color(t.ansi1).child(`\u2193${g.behind}`)));
   }
 
-  row({ w, i, g, tree }, t) {
+  row({ w, i, g, tree, folder }, t) {
     const on = w.active;
     const fromIndex = this.pressed === null ? -1 : spaces().findIndex(s => s.id === this.pressed);
     const colors = shared("space.colors") ?? {};
@@ -452,6 +521,7 @@ export default class Spaces extends View {
       .relative()
       .id(`space-${w.id}`)
       .px(8)
+      .when(Boolean(folder), (el) => el.pl(20)) // git-spaces: inside a folder
       .h(rowHeight({ tree }))
       .flex_none()
       .justify_center()
@@ -481,7 +551,15 @@ export default class Spaces extends View {
         const over = this.over;
         this.pressed = null;
         this.over = null;
-        if (from !== null && over === w.id && from !== w.id) {
+        if (from !== null && !from.startsWith?.("folder:") && over === w.id && from !== w.id) {
+          // git-spaces: dropped among a folder's spaces, it joins that folder there;
+          // among loose ones, it leaves its folder.
+          const f = folder ? folders().find((x) => x.id === folder) : null;
+          if (f) {
+            const at = f.spaces.indexOf(w.id);
+            const before = fromIndex > i ? w.id : f.spaces[at + 1] ?? null;
+            moveTo(from, f.id, before === from ? null : before);
+          } else if (folders().some((x) => x.spaces.includes(from))) moveTo(from, null);
           const index = spaces().findIndex(s => s.id === w.id);
           if (index !== -1) run("space.move", { id: from, index: index + 1 });
         } else if (from === w.id) run("space.select", { id: w.id });
@@ -517,6 +595,7 @@ export default class Spaces extends View {
 
   render() {
     if (this.kind === "space-menu") return renderSpaceMenu(this); // git-spaces
+    if (this.kind === "folder-prompt") return renderFolderPrompt(this); // git-spaces
     const t = theme();
     const collapsed = narrow();
     const palette = ["ansi6", "ansi3", "ansi4", "ansi5", "ansi2", "ansi1"];
@@ -531,12 +610,18 @@ export default class Spaces extends View {
       changed = true;
     }
     if (changed) setShared("space.colors", kept);
+    // git-spaces: closed spaces leave their folders; empty folders go.
+    tidy((m) => this.machinesKnown && !this.machines.some((k) => k.name === m) && !machines().some((k) => k.name === m));
     return v_flex().size_full().min_h(0).bg(t.chrome).text_size(13)
       .child(h_flex().h(31).pl(16).pr(10).items_center().justify_between().text_size(11.5).text_color(t.dim)
         .when(collapsed, el => el.pl(0).pr(0).justify_center())
         .when(!collapsed, el => el.child("Spaces"))
-        .child(div().id("space-new").size(26).flex_none().flex().items_center().justify_center().rounded(6).hover(s => s.bg(t.hover).text_color(t.foreground))
-          .on_click(() => run("space.new")).child(svg("mods/workspace-chrome/plus.svg").size(14))))
+        // git-spaces: a new folder (its spaces ticked in the dialog), beside the new space.
+        .child(h_flex().gap(2).items_center()
+          .when(!collapsed, el => el.child(div().id("folder-new").size(26).flex_none().flex().items_center().justify_center().rounded(6).hover(s => s.bg(t.hover).text_color(t.foreground))
+            .tooltip("New folder").on_click(() => newFolder()).child(svg("mods/workspace-chrome/folder-plus.svg").size(14))))
+          .child(div().id("space-new").size(26).flex_none().flex().items_center().justify_center().rounded(6).hover(s => s.bg(t.hover).text_color(t.foreground))
+            .on_click(() => run("space.new")).child(svg("mods/workspace-chrome/plus.svg").size(14)))))
       .child(v_flex().flex_1().min_h(0).px(collapsed ? 0 : 8).pb(14).overflow_y_scrollbar().mode("always")
         .on_mouse_up("left", (_e, cx) => { this.pressed = null; cx.notify(); })
         .children(this.grouped(t, collapsed)));
