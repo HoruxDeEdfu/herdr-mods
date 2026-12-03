@@ -44,3 +44,46 @@ export async function create(dir, name, folder) {
   await writeTextFile(path, "", null);
   return path;
 }
+
+const baseOf = (p) => p.split(/[\\/]/).pop();
+const parentOf = (p) => p.replace(/[\\/][^\\/]*$/, "");
+
+// What's wrong with a new name for a file or folder (no folders in it), or null.
+export function badRename(name) {
+  const n = name.trim();
+  if (/[\\/]/.test(n)) return "Only a name: “/” can't be part of it";
+  return badName(n);
+}
+
+// Renames a file or folder in place. Never over something that exists (a change
+// of case only is fine). Returns the new full path.
+export async function rename(path, name) {
+  const n = name.trim();
+  const target = `${parentOf(path)}${windows() ? "\\" : "/"}${n}`;
+  if (target === path) return path;
+  const caseOnly = target.toLowerCase() === path.toLowerCase();
+  if (!caseOnly && await exists(target)) throw new Error(`“${n}” already exists here`);
+  const r = windows()
+    ? await exec("powershell", ["-NoProfile", "-Command", "& { param($p, $n) Rename-Item -LiteralPath $p -NewName $n -ErrorAction Stop } '" + path.replace(/'/g, "''") + "' '" + n.replace(/'/g, "''") + "'"])
+    : await exec("mv", [caseOnly ? "-f" : "-n", "--", path, target]);
+  if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim() || "Can't rename it");
+  // mv -n says nothing when it skips: make sure it moved.
+  if (!caseOnly && await exists(path)) throw new Error(`“${n}” already exists here`);
+  return target;
+}
+
+// Moves a file or folder to the Trash / Recycle Bin, never deletes it outright.
+export async function trash(path) {
+  const p = window()?.platform;
+  let r;
+  if (p === "macos") {
+    r = await exec("/usr/bin/trash", [path]).catch(() => null);
+    if (!r || r.code === 127) r = await exec("osascript", ["-e", "on run argv", "-e", "tell application \"Finder\" to delete (POSIX file (item 1 of argv) as alias)", "-e", "end run", path]);
+  } else if (p === "windows") {
+    r = await exec("powershell", ["-NoProfile", "-Command", "& { param($p) Add-Type -AssemblyName Microsoft.VisualBasic; if (Test-Path -LiteralPath $p -PathType Container) { [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($p, 'OnlyErrorDialogs', 'SendToRecycleBin') } else { [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($p, 'OnlyErrorDialogs', 'SendToRecycleBin') } } '" + path.replace(/'/g, "''") + "'"]);
+  } else {
+    r = await exec("gio", ["trash", "--", path]).catch(() => null);
+    if (!r) throw new Error("No way to move it to the Trash here (gio not found)");
+  }
+  if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim() || `Can't move ${baseOf(path)} to the Trash`);
+}

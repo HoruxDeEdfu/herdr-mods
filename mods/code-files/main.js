@@ -12,7 +12,7 @@ import { loadDrafts, saveDrafts } from "./drafts.js";
 import { isImage, loadImage, dropFile, heartbeat, sweep, clearOwn, formatBytes } from "./images.js";
 import { renderMenu, menuHeight, PICK } from "./menu.js";
 import { blobId, knownArgs, folderOf } from "./gitblob.js"; // git-panel integration
-import { badName, create } from "./create.js";
+import { badName, create, badRename, rename, trash } from "./create.js";
 import { createHash } from "crypto";
 import { Buffer } from "buffer";
 
@@ -494,6 +494,10 @@ export default class CodeFiles extends View {
       { id: "copy-path", label: "Copy path", run: cx => this.copy(path, "Path", cx) },
       { id: "copy-rel", label: "Copy relative path", disabled: rel === path, run: cx => this.copy(rel, "Relative path", cx) },
     ];
+    items.push(
+      { id: "s-edit", sep: true },
+      { id: "rename", label: "Rename…", disabled: !local, hint: local ? undefined : remoteHint, run: cx => this.askRename(path, dir, cx) },
+      { id: "trash", label: "Move to Trash", danger: true, disabled: !local, hint: local ? "You can put it back from the Trash" : remoteHint, run: cx => this.askTrash(path, dir, cx) });
     if (!dir) items.push(
       { id: "s2", sep: true },
       { id: "changes", label: "View changes", disabled: !git, hint: git ? "Working tree against the last commit" : isImage(path) ? "Images have no text diff" : "No uncommitted changes", run: cx => this.gitDiff(path, on, cx) });
@@ -508,6 +512,20 @@ export default class CodeFiles extends View {
     if (this.on || !dir) return;
     const input = InputState.new({ value: "" });
     this.creating = { dir, folder, input, error: null, busy: false };
+    this.watchInput(input, cx);
+  }
+
+  // Rename: the same dialog, the name filled in with its stem selected.
+  askRename(path, folder, cx) {
+    if (this.on) return;
+    const name = basename(path), dot = folder ? -1 : name.lastIndexOf(".");
+    const input = InputState.new({ value: name });
+    input.set_selected_range({ start: 0, end: dot > 0 ? dot : name.length });
+    this.creating = { rename: path, dir: folderOf(path), folder, input, error: null, busy: false };
+    this.watchInput(input, cx);
+  }
+
+  watchInput(input, cx) {
     input.on("change", (_e, cx) => { if (this.creating) this.creating.error = null; cx.notify(); });
     input.on("submit", (_e, cx) => this.doCreate(cx));
     input.focus();
@@ -519,12 +537,21 @@ export default class CodeFiles extends View {
     const c = this.creating;
     if (!c || c.busy) return;
     const name = c.input.value();
-    const bad = badName(name);
+    const bad = c.rename ? badRename(name) : badName(name);
     if (bad) { c.error = bad; cx.notify(); return; }
     c.busy = true;
     cx.notify();
     cx.spawn(async cx => {
       try {
+        if (c.rename) {
+          const to = await rename(c.rename, name);
+          this.creating = null;
+          this.moved(c.rename, to);
+          this.refresh(cx);
+          this.notice("Renamed", "success");
+          cx.notify();
+          return;
+        }
         const path = await create(c.dir, name, c.folder);
         this.creating = null;
         // Unfold the folders down to it, so it shows in the tree.
@@ -546,6 +573,65 @@ export default class CodeFiles extends View {
     });
   }
 
+  // Tabs at `from` (or inside it, a folder) follow it to `to`, unsaved edits included.
+  under(path, root) { return path === root || path.startsWith(root + "/"); }
+
+  moved(from, to) {
+    for (const s of this.sessions.values()) for (const b of s.tabs) {
+      if (!this.under(b.path, from)) continue;
+      const next = to + b.path.slice(from.length);
+      if (this.drafts[b.path]) { this.drafts[next] = this.drafts[b.path]; delete this.drafts[b.path]; this.draftsChanged = true; }
+      if (s.active === b.path) s.active = next;
+      if (this.diff?.path === b.path) this.diff.path = next;
+      b.path = next; b.name = basename(next);
+    }
+    // Unfolded folders keep their place under the new name.
+    const rf = this.relativeTo(from), rt = this.relativeTo(to);
+    if (rf && rt) this.folders = new Set([...this.folders].map(f => (f === rf || f.startsWith(rf + "/")) ? rt + f.slice(rf.length) : f));
+    this.persist();
+  }
+
+  relativeTo(path) { return this.root && path.startsWith(this.root + "/") ? path.slice(this.root.length + 1) : null; }
+
+  askTrash(path, folder, cx) {
+    if (this.on) return;
+    const tabs = this.allTabs().filter(b => this.under(b.path, path));
+    const unsaved = tabs.filter(b => b.dirty).length;
+    this.ask({
+      title: `Move “${basename(path)}” to the Trash?`,
+      detail: (folder ? "The folder and everything in it go to the Trash. " : "") + "You can put it back from the Trash."
+        + (unsaved ? ` ${unsaved === 1 ? "An open tab has" : `${unsaved} open tabs have`} unsaved changes that will be lost.` : ""),
+      actions: [
+        { label: "Move to Trash", danger: true, run: cx => this.doTrash(path, cx) },
+        { label: "Cancel" }] }, cx);
+  }
+
+  doTrash(path, cx) {
+    cx.spawn(async cx => {
+      try {
+        await trash(path);
+        for (const s of this.sessions.values()) {
+          const gone = s.tabs.filter(b => this.under(b.path, path));
+          for (const b of gone) {
+            this.release(b);
+            if (this.drafts[b.path]) { delete this.drafts[b.path]; this.draftsChanged = true; }
+            if (this.diff?.path === b.path) { this.diff = null; this.view = "editor"; }
+          }
+          if (gone.length) {
+            s.tabs = s.tabs.filter(b => !gone.includes(b));
+            if (gone.some(b => b.path === s.active)) s.active = s.tabs[0]?.path ?? null;
+          }
+        }
+        const rel = this.relativeTo(path);
+        if (rel) for (const f of [...this.folders]) if (f === rel || f.startsWith(rel + "/")) { this.folders.delete(f); this.entries.delete(f); }
+        this.persist();
+        this.refresh(cx);
+        this.notice(`${basename(path)} moved to the Trash`, "success");
+      } catch (e) { this.notice(String(e?.message ?? e).replace(/^Error:\s*/, ""), "error"); }
+      cx.notify();
+    });
+  }
+
   createDialog(t) {
     const c = this.creating;
     if (!c) return null;
@@ -555,13 +641,13 @@ export default class CodeFiles extends View {
       .child(div().absolute().inset_0().bg(t.canvas).opacity(0.7).on_mouse_down("left", (_e, cx) => cancel(cx)))
       .child(v_flex().id("cf-create").max_w(380).w_full().p(16).gap(8).rounded(10).border_1().border_color(t.border).bg(t.popover).shadow_lg()
         .on_key_down((e, cx) => { if (e.key === "escape") { cancel(cx); cx.stop_propagation(); } })
-        .child(div().font_semibold().text_size(13).child(c.folder ? "New folder" : "New file"))
+        .child(div().font_semibold().text_size(13).child(c.rename ? `Rename ${c.folder ? "folder" : "file"}` : c.folder ? "New folder" : "New file"))
         .child(div().text_size(12).text_color(t.muted).truncate().child(`In ${where || "this folder"}`))
         .child(Input.new(c.input).h(32).px(9).rounded(7).border_1().border_color(c.error ? t.ansi1 : t.accent).bg(t.background).text_size(12.5))
-        .child(div().text_size(11.5).text_color(c.error ? t.ansi1 : t.dim).child(c.error ?? (c.folder ? "Use / to make folders inside folders" : "Use / to put it in new folders, e.g. src/util.py")))
+        .child(div().text_size(11.5).text_color(c.error ? t.ansi1 : t.dim).child(c.error ?? (c.rename ? "Open tabs follow the new name" : c.folder ? "Use / to make folders inside folders" : "Use / to put it in new folders, e.g. src/util.py")))
         .child(h_flex().pt(4).gap(8).justify_end()
           .child(this.button("cf-create-cancel", "Cancel", t, cancel))
-          .child(this.button("cf-create-ok", c.busy ? "Creating…" : "Create", t, cx => this.doCreate(cx), "primary"))));
+          .child(this.button("cf-create-ok", c.rename ? (c.busy ? "Renaming…" : "Rename") : c.busy ? "Creating…" : "Create", t, cx => this.doCreate(cx), "primary"))));
   }
 
   relative(path) {
