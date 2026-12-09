@@ -13,6 +13,7 @@ import { spaces, machines, panes, run, openOverlay, exec, hc, theme, shared, set
 import { readStatus, markerArgs, opFrom, opBadge } from "./gitstate.js"; // git-spaces
 import { initSpaceMenu, renderSpaceMenu, initFolderPrompt, renderFolderPrompt, newFolder } from "./menu.js"; // git-spaces
 import { folders, tidy, moveTo, toggle, reorder } from "./folders.js"; // git-spaces
+import { initImport, renderImport, settleImport } from "./import.js"; // git-spaces
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -62,8 +63,9 @@ export function tone(t, status) {
 export default class Spaces extends View {
   init(_props, cx) {
     // git-spaces: a popup copy of this mod draws a space's right-click menu and nothing else.
-    if (props()?.spaceMenu || props()?.folderMenu) { initSpaceMenu(this, cx); return; }
+    if (props()?.spaceMenu || props()?.folderMenu || props()?.plusMenu) { initSpaceMenu(this, cx); return; }
     if (props()?.folderPrompt) { initFolderPrompt(this, cx); return; }
+    if (props()?.folderImport) { initImport(this, cx); return; }
     this.git = {}; // where() -> { name, branch, ahead, behind, repo, linked }, null: not a repo
     this.checked = {}; // where() -> when it was last looked at
     this.unsure = new Set(); // where()s git couldn't answer for (a machine away)
@@ -94,6 +96,7 @@ export default class Spaces extends View {
     const now = Date.now();
     const sp = spaces();
     for (const s of sp) if (!this.shown.has(s.id)) this.born[s.id] ??= now;
+    settleImport(); // git-spaces: spaces opened from folders join their list folder
     const due = this.due(now, sp, panes());
     // git-spaces: worktrees whose files changed a moment ago.
     for (const [top, at] of this.treeDue) {
@@ -609,6 +612,7 @@ export default class Spaces extends View {
   render() {
     if (this.kind === "space-menu") return renderSpaceMenu(this); // git-spaces
     if (this.kind === "folder-prompt") return renderFolderPrompt(this); // git-spaces
+    if (this.kind === "folder-import") return renderImport(this); // git-spaces
     const t = theme();
     const collapsed = narrow();
     const palette = ["ansi6", "ansi3", "ansi4", "ansi5", "ansi2", "ansi1"];
@@ -633,8 +637,9 @@ export default class Spaces extends View {
         .child(h_flex().gap(2).items_center()
           .when(!collapsed, el => el.child(div().id("folder-new").size(26).flex_none().flex().items_center().justify_center().rounded(6).hover(s => s.bg(t.hover).text_color(t.foreground))
             .tooltip("New folder").on_click(() => newFolder()).child(svg("mods/workspace-chrome/folder-plus.svg").size(14))))
+          // git-spaces: "+" opens a menu: an empty space, or spaces from local folders.
           .child(div().id("space-new").size(26).flex_none().flex().items_center().justify_center().rounded(6).hover(s => s.bg(t.hover).text_color(t.foreground))
-            .on_click(() => run("space.new")).child(svg("mods/workspace-chrome/plus.svg").size(14)))))
+            .tooltip("New space").on_click(() => openOverlay({ mod: "git-spaces", kind: "popup", width: 220, height: 90, at: "pointer", props: { plusMenu: {} } })).child(svg("mods/workspace-chrome/plus.svg").size(14)))))
       .child(v_flex().flex_1().min_h(0).px(collapsed ? 0 : 8).pb(14).overflow_y_scrollbar().mode("always")
         .on_mouse_up("left", (_e, cx) => { this.pressed = null; cx.notify(); })
         .children(this.grouped(t, collapsed)));

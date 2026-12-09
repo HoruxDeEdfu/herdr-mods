@@ -2,11 +2,13 @@
 // Herdr's own items (from mods/menu: rename, worktrees, close) plus "Reveal in
 // Finder", which opens the space's folder in the system's file manager.
 // Opened with props { spaceMenu: { id } }; a folder's menu with { folderMenu: { id } },
+// the "+" button's with { plusMenu: {} } (an empty space, or spaces from folders),
 // and the dialog that names a folder with { folderPrompt: { space } | { rename } }.
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { run, props, closeOverlay, openOverlay, theme, keys, spaces, panes, exec, window, shared } from "herdr";
 import { folders, folderOf, moveTo, createWith, rename, ungroup, shift, edges } from "./folders.js";
+import { openImport } from "./import.js";
 
 // Where a space is now: its first terminal's live folder, else where it was made.
 function place(s) {
@@ -58,6 +60,10 @@ function folderItems() {
 // [label, command, args, icon, { disabled, hint }]; "worktree" opens its dialog, "reveal" the folder,
 // "folders" the folder submenu beside it.
 function items(view) {
+  if (props()?.plusMenu) return [
+    ["New space", "space.new", {}, "plus"],
+    ["From folders…", "import", {}, "folder-plus", { hint: "Open local folders as spaces, grouped in a list folder" }],
+  ];
   if (props()?.folderSub || props()?.folderMenu) return folderItems();
   const id = props()?.spaceMenu?.id;
   const s = spaces().find((x) => x.id === id);
@@ -87,7 +93,7 @@ export function initSpaceMenu(view, cx) {
   view.sub = null; // the folder submenu's overlay, while it's open
   view.handle = cx.focus_handle();
   view.handle.focus();
-  if (props()?.folderSub || props()?.folderMenu) return;
+  if (props()?.folderSub || props()?.folderMenu || props()?.plusMenu) return;
   const s = spaces().find((x) => x.id === props()?.spaceMenu?.id);
   const folder = s && place(s);
   if (folder) cx.spawn(async (cx) => { view.git = await checkout(folder, s.machine).catch(() => null); cx.notify(); });
@@ -127,6 +133,7 @@ function choose(view, i) {
   if (it[1] === "folder-ungroup") return ungroup(it[2].id);
   if (it[1] === "folder-up") return shift(it[2].id, -1);
   if (it[1] === "folder-down") return shift(it[2].id, 1);
+  if (it[1] === "import") return openImport();
   if (it[1] === "reveal") reveal(it[2].folder);
   else if (it[1] === "worktree") openOverlay({ mod: "worktree", kind: "dialog", ...(it[2].action === "open" ? { width: 560, height: 480 } : { width: 440, height: 260 }), props: it[2] });
   else run(it[1], it[2]);
@@ -176,7 +183,7 @@ export function renderSpaceMenu(view) {
           .child(svg(it[3].includes("/") ? it[3] : `mods/workspace-chrome/${it[3]}.svg`).size(14).flex_none().text_color(off ? t.dim : t.muted))
           .child(div().flex_1().child(it[4]?.label ?? it[0]))
           .child(opens ? svg("mods/workspace-chrome/chevron-right.svg").size(11).flex_none().text_color(t.dim)
-            : div().text_size(11).text_color(t.dim).child(it[1].startsWith("folder") || it[1] === "reveal" ? "" : shortcut(it[1], it[2]))));
+            : div().text_size(11).text_color(t.dim).child(it[1].startsWith("folder") || it[1] === "reveal" || it[1] === "import" ? "" : shortcut(it[1], it[2]))));
     }));
 }
 
