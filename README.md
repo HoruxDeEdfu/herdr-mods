@@ -6,7 +6,8 @@ Mods for [Herdr Desktop](https://herdr.dev) that turn its right panel into a sma
 - **Files editor** (`mods/code-files`): the Files panel with editing, unsaved drafts and diffs. The Git panel uses it to open files and to warn about unsaved edits before a checkout or merge. Tabs without edits follow the disk; when an edited tab's file changes under it (a branch switch, a merge) and its unsaved text is a version Git already stores, the bar says reloading loses nothing and offers **Reload** as a safe one-click action instead of "discard your changes?". Real edits keep the usual red bar. Images (PNG, JPG, GIF, WebP, BMP, ICO, SVG; up to 20 MB, 6 MB from another machine) open in a read-only preview, fitted or at 1:1. New files and folders from the buttons beside the folder name, or from a right-click in the tree (a name may hold `/` to make folders on the way); nothing that already exists is ever replaced, and files on another machine stay read only. **Rename…** and **Move to Trash** from the right-click menu: a rename never lands on an existing name and open tabs (unsaved edits included) follow it; deleting goes to the system Trash, never deletes outright, and asks first, saying if open tabs have unsaved changes. Right-click a file, a folder or a tab for Reveal in Finder, Open with default app, Copy path / relative path, and View changes (the file against the last commit).
 - **Spaces list** (`mods/git-spaces`): Herdr's spaces sidebar, plus **●n**, the number of files with uncommitted changes in each space's worktree, next to the ↑ahead ↓behind commits it already shows. A space with a merge, rebase, cherry-pick, revert or bisect stopped in it, or with conflicted files, shows a red **⚠ merge·2** (operation · conflicts), so you see it without opening the Git panel there. Right-click a space for Herdr's usual items plus **Reveal in Finder**, which opens the space's folder in the system's file manager, and **Add to folder**, a submenu that opens on hover to group spaces under a folder in the list. The folder button beside **+** at the top makes a folder and lets you tick its spaces at once. **+** itself opens a menu: **New space**, or **From folders…**, a dialog where you add local folders one by one, every subfolder of a parent at once (**Add subfolders of…**), or drop them from Finder; each ticked folder opens as a space, and with a name they land together in a folder of that name. Folders fold with a click, take a space dragged onto them (or among their spaces), always sit above the spaces in no folder and reorder among themselves by dragging one onto another (or onto its spaces) or with Move up / Move down in their right-click menu, and are renamed or ungrouped from their own right-click menu. They only organize the list: nothing on disk or in any repository changes. A folder goes as soon as it has no spaces left, and no trace of them is kept once none is left.
 - **Tab bar** (`mods/git-tabs`): Herdr's tab bar with a **Git** button. The button carries the focused repository's number of uncommitted files, or a red **⚠n** when a merge/rebase/… is stopped or files are in conflict, even while the panel is hidden.
-- **Layout** (`layouts/main-code.json`): Herdr's main layout with all four wired in.
+- **Pane header** (`mods/code-pane`): Herdr's pane header plus message navigation on terminal panes with history. At the far right of the header (after the split, zoom and close buttons that show on hover, so those never push it around): **previous / next message** jumps between the messages you sent (Claude Code's `❯` lines, Codex's `›`, a shell's prompt) and puts each at the top of the view, and **go to the end** returns to the live screen (accent colored while you are scrolled up). While a terminal of the shown tab is scrolled up, an **Ir al final** pill floats at the bottom right of the terminal area; one click goes to the end and it goes away (drag it elsewhere if it is in the way). Not shown on the alternate screen (full-screen programs scroll themselves). Optional: add `"cmd-down": {"command": "terminal.scroll", "args": {"to": "bottom"}}` (and `cmd-up` with `"top"`) to the `terminal` section of `~/.config/herdr-app/keys.json` for ⌘↓ / ⌘↑.
+- **Layout** (`layouts/main-code.json`): Herdr's main layout with all five wired in.
 
 ![Git panel](preview.png)
 
@@ -20,7 +21,7 @@ git clone https://github.com/HoruxDeEdfu/herdr-mods ~/herdr-mods
 ```
 
 The script:
-- copies the four mods to `~/.config/herdr-app/mods/` and the layout to `layouts/`;
+- copies the five mods to `~/.config/herdr-app/mods/` and the layout to `layouts/`;
 - backs up anything it would replace to `~/herdr-mods-backups/<date>/`;
 - keeps the editor's unsaved drafts and your saved accounts;
 - runs `herdr-app check` on each mod;
@@ -61,11 +62,11 @@ They test the installed copy in `~/.config/herdr-app/mods/git-panel` against thr
 ## Uninstall
 
 1. Switch back to Herdr's layout: `herdr-app do layout.switch --name main`.
-2. Delete `~/.config/herdr-app/mods/{code-files,git-panel,git-spaces,git-tabs}` and `~/.config/herdr-app/layouts/main-code.json`.
+2. Delete `~/.config/herdr-app/mods/{code-files,code-pane,git-panel,git-spaces,git-tabs}` and `~/.config/herdr-app/layouts/main-code.json`.
 
 ## When Herdr updates
 
-`code-files`, `git-spaces` and `git-tabs` are modified copies of Herdr 0.1.15's `files`, `spaces` and `tabs` mods. If a newer Herdr changes those mods or their API, `install.sh` reports it through `herdr-app check`; clone the originals again (`mod.clone`) and reapply the changes.
+`code-files`, `git-spaces` and `git-tabs` are modified copies of Herdr 0.1.15's `files`, `spaces` and `tabs` mods, and `code-pane` of Herdr 0.1.21's `pane`. If a newer Herdr changes those mods or their API, `install.sh` reports it through `herdr-app check`; clone the originals again (`mod.clone`) and reapply the changes.
 
 ## License
 

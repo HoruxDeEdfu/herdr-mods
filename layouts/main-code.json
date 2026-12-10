@@ -98,7 +98,7 @@
                 "pane": {
                   "header": {
                     "content": {
-                      "mod": "pane"
+                      "mod": "code-pane"
                     },
                     "reveal": "always",
                     "height": 30,
@@ -117,7 +117,20 @@
                   "gap": 8,
                   "lone": true
                 }
-              }
+              },
+              "floating": [
+                {
+                  "id": "jump-end",
+                  "content": {
+                    "mod": "code-pane",
+                    "props": {
+                      "role": "jump"
+                    }
+                  },
+                  "edge": "bottom",
+                  "align": "end"
+                }
+              ]
             },
             {
               "id": "panel",
