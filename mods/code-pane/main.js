@@ -4,12 +4,13 @@
 // the terminal's title, the folder, and the agent's status; buttons split, zoom and close
 // this pane. Props from the app: { pane, terminal }. Click: focus the pane.
 // code-pane (herdr-mods): adds dim message navigation on terminal panes with history —
-// previous / next message sent, and go to the end. Full opacity on hover; never over the text.
+// previous / next message sent, and go to the end — plus an editor for what you are typing (edit.js).
 
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { panes, props, run, theme, home, layout, focused } from "herdr";
+import { panes, props, run, theme, home, layout, focused, nextCommand } from "herdr";
 import { jump, toBottom } from "./nav.js";
+import { openEditor, initEditor, renderEditor } from "./edit.js";
 
 // Match the first visible tab frame, including the active child of a stack.
 function paneFrame(node) {
@@ -39,7 +40,20 @@ function folder(cwd) {
 }
 
 export default class Pane extends View {
-  init() { this.hovered = false; }
+  init(_props, cx) {
+    this.hovered = false;
+    if (props()?.edit) return initEditor(this, cx);
+    // The floating copy (one per layout) takes the mod's key commands:
+    // "cmd-e": "code-pane.edit" in keys.json (terminal section) opens the editor on the focused terminal.
+    if (props()?.role === "jump") {
+      cx.spawn(async (cx) => {
+        for (;;) {
+          const c = await nextCommand();
+          if (c === "edit") openEditor(cx);
+        }
+      });
+    }
+  }
 
   // role "jump": a floating pill over the tab that appears while a terminal of the
   // shown tab is scrolled up into its history; one click goes to the end and it goes away.
@@ -107,20 +121,24 @@ export default class Pane extends View {
       .child(svg(`mods/code-pane/${icon}.svg`).size(14));
   }
 
-  nav(t, p) {
-    if (!p.terminal || !p.scroll) return null;
+  nav(t, p, cx) {
+    if (!p.terminal) return null;
     const pane = p.pane;
+    const edit = this.navButton(t, `pn-edit-${pane}`, "edit", "Editar lo que escribes (⌘E)", () => openEditor(cx, pane));
+    if (!p.scroll) return h_flex().flex_none().items_center().child(edit);
     const away = p.scroll.from_bottom > 0;
     return h_flex()
       .flex_none()
       .gap(1)
       .items_center()
+      .child(edit)
       .child(this.navButton(t, `pn-prev-${pane}`, "msg-prev", "Mensaje anterior", () => jump(pane, -1)))
       .child(this.navButton(t, `pn-next-${pane}`, "msg-next", "Mensaje siguiente", () => jump(pane, 1)))
       .child(this.navButton(t, `pn-end-${pane}`, "to-bottom", "Ir al final (⌘↓)", () => toBottom(pane), away));
   }
 
   render(cx) {
+    if (props()?.edit) return renderEditor(this);
     if (props()?.role === "jump") return this.jumpPill();
     const t = theme();
     const p = this.me();
@@ -129,7 +147,7 @@ export default class Pane extends View {
     const pic = icon(p.program, 14, t.dim);
     const st = p.status;
     const pane = p.pane;
-    const navEl = this.nav(t, p);
+    const navEl = this.nav(t, p, cx);
     const bottom = paneFrame(layout())?.header?.position === "bottom";
     return h_flex()
       .id(`pane-head-${pane}`)
