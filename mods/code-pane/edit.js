@@ -11,7 +11,7 @@
 
 import { v_flex, h_flex, TextareaState, Textarea } from "gpui-base";
 import { div } from "gpui-kit";
-import { panes, focused, props, run, theme, openOverlay, closeOverlay, terminalRows } from "herdr";
+import { panes, focused, props, run, theme, openOverlay, closeOverlay, terminalRows, shared, setShared } from "herdr";
 
 const RULE = /^\s*─{8,}\s*$/;
 // What an empty input shows, dimmed, with the cursor at its start.
@@ -108,6 +108,8 @@ export function readInput(terminal, app, cursor) {
 }
 
 // Opens the editor on a terminal pane (the focused one when paneId is left out).
+// Its tasks belong to no view (owner: null): the clicked header re-renders and the dialog
+// closes before they are done, and a task a view owns ends with it.
 export function openEditor(cx, paneId) {
   cx.spawn(async (cx) => {
     const f = focused();
@@ -144,7 +146,7 @@ export function openEditor(cx, paneId) {
         },
       },
     });
-  });
+  }, { owner: null });
 }
 
 // Puts `text` into the terminal, replacing its input box when `clear` says so; `submit` presses Enter.
@@ -180,13 +182,26 @@ export function initEditor(view, cx) {
   cx.timer.after(300, () => view.area.focus());
 }
 
+// The dialog closes right away, and whatever it starts ends with it (even a task it owns
+// no more), so the floating copy of the mod, which stays, does the typing: the job goes
+// through a shared value and the "deliver" command.
 function finish(view, cx, submit) {
   if (view.done) return;
   view.done = true;
   const e = props().edit;
-  const text = view.area.value();
+  setShared(JOB, { e, text: view.area.value(), submit });
   closeOverlay(props().overlay);
-  cx.spawn((cx) => deliver(cx, e, text, submit));
+  run("code-pane.deliver");
+}
+
+const JOB = "code-pane.deliver";
+
+// In the floating copy: does the job the dialog left, if any, and forgets it.
+export async function deliverPending(cx) {
+  const job = shared(JOB);
+  if (!job) return;
+  setShared(JOB, null);
+  await deliver(cx, job.e, job.text, job.submit);
 }
 
 function cancel(view) {

@@ -10,7 +10,7 @@ import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { panes, props, run, theme, home, layout, focused, nextCommand } from "herdr";
 import { jump, toBottom } from "./nav.js";
-import { openEditor, initEditor, renderEditor } from "./edit.js";
+import { openEditor, initEditor, renderEditor, deliverPending } from "./edit.js";
 
 // Match the first visible tab frame, including the active child of a stack.
 function paneFrame(node) {
@@ -43,13 +43,15 @@ export default class Pane extends View {
   init(_props, cx) {
     this.hovered = false;
     if (props()?.edit) return initEditor(this, cx);
-    // The floating copy (one per layout) takes the mod's key commands:
-    // "cmd-e": "code-pane.edit" in keys.json (terminal section) opens the editor on the focused terminal.
+    // The floating copy (one per layout) takes the mod's commands: "edit" opens the editor on
+    // the focused terminal ("cmd-e": "code-pane.edit" in keys.json, terminal section), and
+    // "deliver" types what the editor dialog left (the dialog cannot: it is gone by then).
     if (props()?.role === "jump") {
       cx.spawn(async (cx) => {
         for (;;) {
           const c = await nextCommand();
           if (c === "edit") openEditor(cx);
+          else if (c === "deliver") await deliverPending(cx);
         }
       });
     }
@@ -116,15 +118,15 @@ export default class Pane extends View {
       .tooltip(hint)
       .on_click((_e, cx) => {
         cx.stop_propagation();
-        onClick();
+        onClick(cx);
       })
       .child(svg(`mods/code-pane/${icon}.svg`).size(14));
   }
 
-  nav(t, p, cx) {
+  nav(t, p) {
     if (!p.terminal) return null;
     const pane = p.pane;
-    const edit = this.navButton(t, `pn-edit-${pane}`, "edit", "Editar lo que escribes (⌘E)", () => openEditor(cx, pane));
+    const edit = this.navButton(t, `pn-edit-${pane}`, "edit", "Editar lo que escribes (⌘E)", (cx) => openEditor(cx, pane));
     if (!p.scroll) return h_flex().flex_none().items_center().child(edit);
     const away = p.scroll.from_bottom > 0;
     return h_flex()
@@ -147,7 +149,7 @@ export default class Pane extends View {
     const pic = icon(p.program, 14, t.dim);
     const st = p.status;
     const pane = p.pane;
-    const navEl = this.nav(t, p, cx);
+    const navEl = this.nav(t, p);
     const bottom = paneFrame(layout())?.header?.position === "bottom";
     return h_flex()
       .id(`pane-head-${pane}`)
