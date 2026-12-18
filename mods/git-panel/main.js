@@ -28,6 +28,9 @@ const basename = (p) => (p ?? "").split(/[\\/]/).filter(Boolean).pop() ?? p;
 const PAGE = 200, LOG_MAX = 200;
 // Longer than any read's own timeout (30 s): past it, a refresh's task was dropped, not slow.
 const STUCK_MS = 45000;
+// A change has been running this long: offer to reset the panel. Past OP_DEAD_MS
+// (longer than any write's own timeout, 10 min) its task was dropped: reset on our own.
+const OP_SLOW_MS = 20000, OP_DEAD_MS = 11 * 60000;
 
 function location() {
   const space = spaces().find((s) => s.active), f = focused();
@@ -118,6 +121,7 @@ export default class GitPanel extends View {
         if (c === "focus") this.handle.focus();
         else if (c === "fetch") this.fetch(cx);
         else if (c === "merge") this.startMerge(cx);
+        else if (c === "reset") this.resetPanel(cx);
         cx.notify();
       }
     });
@@ -202,6 +206,8 @@ export default class GitPanel extends View {
     if (this.banner && this.banner.level !== "block" && now - this.banner.at > 9000) { this.banner = null; cx.notify(); }
     if (this.tab === "history" && visible && !this.history.done && (this.historyEnd ?? 0) >= this.history.commits.length - 20) this.moreHistory(cx);
     // A new space or pane is followed even when nothing redraws the panel (hidden, unfocused window).
+    if (this.op && now - this.opSince > OP_DEAD_MS) { this.resetPanel(cx, true); return; }
+    if (this.op && !this.opSlow && now - this.opSince > OP_SLOW_MS) { this.opSlow = true; cx.notify(); }
     if (!this.op && this.contextKey() !== this.ctxKey) { this.refresh(cx); return; }
     if (this.isLoading(now) || this.op) return;
     if (this.autoFetchTick(now, cx)) return;
@@ -490,9 +496,34 @@ export default class GitPanel extends View {
   /** Runs a change: one at a time, visible, refreshed afterwards. */
   async act(cx, label, fn) {
     if (this.op) { this.say("warn", `Espera: ${this.op} sigue en curso.`); cx.notify(); return undefined; }
-    this.op = label; this.banner = null; cx.notify();
+    const token = this.opToken = {};
+    this.op = label; this.opSince = Date.now(); this.opSlow = false; this.banner = null; cx.notify();
     try { return await fn(); }
-    finally { this.op = null; this.refresh(cx, { history: true }); cx.notify(); }
+    finally {
+      // After a reset this change no longer owns the panel: leave the new state alone.
+      if (this.opToken === token) { this.op = null; this.opSlow = false; this.refresh(cx, { history: true }); }
+      cx.notify();
+    }
+  }
+
+  /** Unsticks the panel without restarting Herdr: forgets whatever it was waiting for
+   *  (a change, a refresh, a sheet's run, the write queue) and reads the repository again.
+   *  A git process still running finishes or times out on its own; its result is ignored. */
+  resetPanel(cx, auto = false) {
+    const was = this.op;
+    this.opToken = null; this.op = null; this.opSlow = false;
+    this.runners = new Map();
+    this.loading = false; this.again = false; this.refreshGen = (this.refreshGen ?? 0) + 1;
+    this.resets = (this.resets ?? 0) + 1;
+    this.history = { ...this.history, loading: false };
+    if (this.diff?.loading) this.diff = null;
+    if (this.sheet && (this.sheet.running || this.sheet.loading)) this.sheet = null;
+    this.say("warn", auto
+      ? `${was ?? "Una operación"} no respondió en 11 minutos: el panel se reinició. Revisa el estado del repositorio antes de repetirla.`
+      : `Panel reiniciado${was ? ` (se dejó de esperar: ${was})` : ""}. Si git seguía corriendo, termina por su cuenta; revisa el estado antes de repetir.`);
+    this.handle.focus();
+    this.refresh(cx, { history: true });
+    cx.notify();
   }
 
   // ---------- context menu (a popup of this same mod) ----------
@@ -1379,14 +1410,15 @@ export default class GitPanel extends View {
     if (!d || this.op) return;
     const pc = F.pullCheck(d);
     if (pc.blocks.length) { this.say("block", pc.blocks[0].text); cx.notify(); return; }
-    const ctx = this.bound();
+    const ctx = this.bound(), resets = this.resets;
     cx.spawn(async (cx) => {
       let fetched = false;
       await this.act(cx, `Fetch ${pc.remote}`, async () => {
         try { await O.fetch(this.git(ctx.on), d.repo, pc.remote); fetched = true; }
         catch (e) { this.say("block", explain(e)); }
       });
-      if (!fetched) { cx.notify(); return; }
+      // Reset meanwhile: the person stopped waiting, so the pull doesn't go on by itself.
+      if (!fetched || this.resets !== resets) { cx.notify(); return; }
       // Like Fork: nothing to bring → just say so; a clean fast-forward → do it; anything else → preview.
       try {
         const f = await this.fresh({ ctx });

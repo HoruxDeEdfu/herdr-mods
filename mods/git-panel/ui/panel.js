@@ -49,7 +49,9 @@ function header(v, t) {
     .when(Boolean(d?.repo.linked), (e) => e.child(pill(t, "worktree", t.ansi5, { title: d.repo.root })))
     .when(Boolean(v.pinned), (e) => e.child(h_flex().id("unpin").gap(3).items_center().cursor_pointer().on_click((_e, cx) => v.unpin(cx)).tooltip("El panel muestra este worktree fijado. Clic para volver a seguir el pane enfocado.").child(pill(t, "fijado ×", t.accent))))
     .child(div().flex_1())
-    .when(v.loading || busy, (e) => e.child(spinner(t)))
+    .when(v.loading || busy, (e) => e.child(div().id("h-busy").flex_none().cursor_pointer().on_mouse_down("left", stop)
+      .tooltip("Trabajando… Si se quedó pegado, clic para reiniciar el panel (sin reiniciar Herdr)")
+      .on_click((_e, cx) => { cx.stop_propagation(); v.resetPanel(cx); }).child(spinner(t))))
     .child(actions);
   if (!d) return v_flex().flex_none().border_b(1).border_color(t.border).child(top);
   const st = d.status, s = st.summary;
@@ -73,7 +75,9 @@ function header(v, t) {
       .when(d.ops[0] !== "merge", (e) => e.child(button(t, "h-continue", "Continuar", (_e, cx) => v.continueOp(cx), { kind: "primary", small: true, disabled: busy || s.conflicts > 0, tooltip: s.conflicts ? "Quedan conflictos" : `git ${d.ops[0]} --continue` })))
       .child(button(t, "h-abort", `Abortar ${d.ops[0]}`, (_e, cx) => v.askAbort(cx), { kind: "danger", small: true, disabled: busy })))
     .when(d.ops[0] === "bisect", (e) => e.child(button(t, "h-bisect", "Terminar bisect", (_e, cx) => v.askAbort(cx), { small: true, disabled: busy, tooltip: "git bisect reset" }))));
-  if (v.op) col.child(h_flex().px(12).pb(6).gap(6).items_center().text_size(11.5).text_color(t.working).child(spinner(t, 11)).child(`${v.op}…`));
+  if (v.op) col.child(h_flex().px(12).pb(6).gap(6).items_center().text_size(11.5).text_color(t.working).child(spinner(t, 11)).child(div().flex_1().min_w(0).truncate().child(`${v.op}…`))
+    .when(Boolean(v.opSlow), (e) => e.child(div().text_color(t.dim).child("¿Se quedó pegado?"))
+      .child(button(t, "op-reset", "Reiniciar panel", (_e, cx) => v.resetPanel(cx), { small: true, tooltip: "Deja de esperar esta operación y vuelve a leer el repositorio, sin reiniciar Herdr.\nTambién: herdr-app do git-panel.reset" }))));
   return col;
 }
 
