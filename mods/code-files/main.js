@@ -13,6 +13,7 @@ import { isImage, loadImage, dropFile, heartbeat, sweep, clearOwn, formatBytes }
 import { renderMenu, menuHeight, PICK } from "./menu.js";
 import { blobId, knownArgs, folderOf } from "./gitblob.js"; // git-panel integration
 import { badName, create, badRename, rename, trash } from "./create.js";
+import { listFiles, search } from "./search.js";
 import { createHash } from "crypto";
 import { Buffer } from "buffer";
 
@@ -46,6 +47,12 @@ export default class CodeFiles extends View {
     this.view = "editor"; this.diff = null; this.confirm = null; this.flash = null; this.ticks = 0;
     this.tabScroll = ScrollHandle.new();
     this.dialogHandle = cx.focus_handle();
+    // File search: an index of the folder's files, built when the search is first used.
+    this.find = InputState.new({ placeholder: "Search files…" });
+    this.find.on("change", (_e, cx) => { this.findText = this.find.value(); this.findSel = 0; this.findScroll.scroll_to_item(0); this.runSearch(cx); });
+    this.find.on("submit", (_e, cx) => this.openFound(this.findSel, cx));
+    this.findText = ""; this.findSel = 0; this.found = []; this.index = null;
+    this.findScroll = ScrollHandle.new();
     // Cmd+W closes the file tab while this panel has the keyboard, not Herdr's tab.
     // Bound here (a key context of our own) so keys.json stays Herdr's and keeps updating.
     try { console.log(`code-files: ${cx.bind_keys([{ keystroke: "cmd-w", action: "code_files_close_tab", context: "CodeFiles" }])} key binding`); }
@@ -390,6 +397,7 @@ export default class CodeFiles extends View {
           const changed = await watchFolder(root);
           if (!this.current(context)) continue;
           this.refresh(cx);
+          if (this.index) this.index.stale = true;
           const all = changed.includes(root), set = new Set(changed);
           for (const b of this.session().tabs) if (!b.on && (all || set.has(b.path))) { if (b.image) this.loadImageBuf(b, cx); else this.check(b, cx); }
         }
@@ -415,6 +423,7 @@ export default class CodeFiles extends View {
       const saved = this.saved.get(next);
       this.context = { key: next, cwd, on }; this.root = cwd; this.on = on; this.entries = new Map(); this.folders = new Set(saved?.folders);
       this.pending = new Set(); this.marks = {}; this.watched = null; this.error = null; this.limited = false; this.loading = false;
+      this.index = null; if (this.findText) this.runSearch(cx);
     }
     if (!cwd || this.loading) return;
     const context = this.context;
@@ -702,6 +711,100 @@ export default class CodeFiles extends View {
     });
   }
 
+  // ---------- file search ----------
+
+  // Builds the index when missing or stale (the folder changed), then matches.
+  runSearch(cx) {
+    const context = this.context, idx = this.index;
+    if (!context?.cwd || !this.findText.trim()) { this.found = []; cx.notify(); return; }
+    if (idx && idx.key === context.key && !idx.stale) { this.found = search(idx.files, this.findText); cx.notify(); return; }
+    if (idx?.key === context.key && idx.files) this.found = search(idx.files, this.findText);
+    if (this.indexing === context) { cx.notify(); return; }
+    this.indexing = context;
+    cx.spawn(async cx => {
+      try {
+        const { files } = await listFiles(context.cwd, context.on);
+        if (!this.current(context)) return;
+        this.index = { key: context.key, files, error: null };
+      } catch (e) {
+        if (this.current(context)) this.index = { key: context.key, files: [], error: String(e?.message ?? e) };
+      } finally {
+        if (this.indexing === context) this.indexing = null;
+        if (this.current(context) && this.findText.trim()) this.found = search(this.index?.files ?? [], this.findText);
+        cx.notify();
+      }
+    });
+    cx.notify();
+  }
+
+  openFound(i, cx) {
+    const hit = this.found[i];
+    if (!hit || !this.root) return;
+    this.open(`${this.root}/${hit.path}`, this.on, cx);
+    this.handle.focus();
+    cx.notify();
+  }
+
+  clearFind(cx) {
+    this.find.set_value(""); this.findText = ""; this.found = []; this.findSel = 0;
+    this.handle.focus();
+    cx.notify();
+  }
+
+  focusFind(cx) {
+    if (this.width < WIDE) this.treeNarrow = true; else this.treeWide = true;
+    this.find.focus();
+    cx.timer.after(50, () => this.find.focus());
+    cx.notify();
+  }
+
+  findBox(t) {
+    const move = (d, cx) => {
+      if (!this.found.length) return;
+      this.findSel = Math.max(0, Math.min(this.found.length - 1, this.findSel + d));
+      this.findScroll.scroll_to_item(this.findSel);
+      cx.notify();
+    };
+    return h_flex().id("cf-find").flex_none().h(28).mx(6).mt(6).px(8).gap(6).items_center().rounded(7).border_1()
+      .border_color(this.findText ? t.accent : t.input).bg(t.background)
+      .on_key_down((e, cx) => {
+        if (e.key === "down") move(1, cx);
+        else if (e.key === "up") move(-1, cx);
+        else if (e.key === "escape") this.clearFind(cx);
+        else return;
+        cx.stop_propagation();
+      })
+      .child(svg("mods/code-files/search.svg").size(12).flex_none().text_color(t.dim))
+      .child(div().flex_1().min_w(0).h_full().child(Input.new(this.find).h_full().text_size(12).text_color(t.foreground)))
+      .when(Boolean(this.findText), el => el.child(div().id("cf-find-clear").w(16).h(16).flex_none().flex().items_center().justify_center().rounded(4)
+        .text_color(t.dim).cursor_pointer().hover(s => s.bg(t.hover).text_color(t.foreground)).tooltip("Clear (Esc)")
+        .on_click((_e, cx) => { cx.stop_propagation(); this.clearFind(cx); }).child("×")));
+  }
+
+  results(t, active) {
+    const idx = this.index, busy = this.indexing === this.context;
+    const note = (text) => div().p(8).text_size(12).text_color(t.dim).child(text);
+    const list = v_flex().id("cf-found").flex_1().min_h(0).overflow_y_scrollbar().track_scroll(this.findScroll).p(6)
+      .children(this.found.map((hit, i) => {
+        const abs = `${this.root}/${hit.path}`, cut = hit.path.lastIndexOf("/");
+        const name = hit.path.slice(cut + 1), dir = cut > 0 ? hit.path.slice(0, cut) : "", mark = this.marks[abs];
+        return h_flex().id(`cf-hit-${hit.path}`).h(28).flex_none().px(8).gap(7).items_center().rounded(7).cursor_pointer()
+          .when(i === this.findSel, el => el.bg(t.selected)).when(i !== this.findSel && abs === active, el => el.bg(t.hover)).hover(s => s.bg(t.hover))
+          .tooltip(hit.path)
+          .on_click((_e, cx) => { this.findSel = i; this.openFound(i, cx); })
+          .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); this.entryMenu({ path: abs, on: this.on, dir: false, mark }, cx); })
+          .child(svg("mods/code-files/file.svg").size(14).flex_none().text_color(t.muted))
+          .child(div().flex_none().max_w_full().truncate().child(name))
+          .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(dir))
+          .when(Boolean(mark), el => el.child(div().text_size(11).text_color(mark === "A" ? t.ansi2 : mark === "D" || mark === "U" ? t.ansi1 : t.blocked).child(mark)));
+      }));
+    const empty = !this.found.length;
+    return v_flex().flex_1().min_h(0)
+      .when(empty, el => el.child(note(idx?.error ? `Cannot search: ${idx.error}` : busy && !idx?.files?.length ? "Indexing files…" : "No matching files")))
+      .when(!empty, el => el.child(list))
+      .when(!empty && this.found.length >= 200, el => el.child(div().px(10).py(4).text_size(11).text_color(t.dim).child("Showing the best 200 · type more to narrow")));
+  }
+
   // ---------- rendering ----------
 
   rows(prefix, depth, out, t, active) {
@@ -723,7 +826,13 @@ export default class CodeFiles extends View {
   }
 
   tree(t, active) {
-    return v_flex().id("files-tree").size_full().min_h(0).overflow_y_scrollbar().p(6)
+    return v_flex().size_full().min_h(0)
+      .when(Boolean(this.root), el => el.child(this.findBox(t)))
+      .child(this.findText.trim() ? this.results(t, active) : this.folderTree(t, active));
+  }
+
+  folderTree(t, active) {
+    return v_flex().id("files-tree").flex_1().w_full().min_h(0).overflow_y_scrollbar().p(6)
       // Right-click below the files: new file or folder at the top.
       .on_mouse_down("right", (_e, cx) => {
         if (!this.root) return;
@@ -929,6 +1038,7 @@ export default class CodeFiles extends View {
         if (this.confirm || this.creating) return;
         if (e.keystroke === "cmd-w") { this.requestClose(this.activeBuffer(), cx); cx.stop_propagation(); return; }
         if (e.keystroke === "cmd-s" || e.keystroke === "ctrl-s") { this.save(this.activeBuffer(), cx); cx.stop_propagation(); }
+        else if (e.keystroke === "cmd-p" || (e.keystroke === "ctrl-p" && window()?.platform !== "macos")) { this.focusFind(cx); cx.stop_propagation(); }
         // Ctrl+E is end-of-line on macOS: there only Cmd+E switches.
         else if (e.keystroke === "cmd-e" || (e.keystroke === "ctrl-e" && window()?.platform !== "macos")) {
           const b = this.activeBuffer();
