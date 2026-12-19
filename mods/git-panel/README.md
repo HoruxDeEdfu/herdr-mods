@@ -123,6 +123,15 @@ Justo antes de ejecutar, el panel vuelve a leer el repositorio. Si algo cambió 
 - Las escrituras de un mismo repositorio se ejecutan de una en una. Las lecturas no bloquean el índice (`--no-optional-locks`), así que no estorban a los agentes.
 - Fetch se ejecuta con `GIT_TERMINAL_PROMPT=0`: si el remoto pide credenciales, falla con un mensaje claro en vez de quedarse esperando.
 
+### Si una operación se queda colgada
+
+Si Herdr pierde una tarea a mitad de camino, su operación nunca termina y antes bloqueaba todas las demás acciones del panel. Ahora:
+- si un cambio lleva más de 20 s, el panel ofrece **Reiniciar panel** (el spinner del encabezado hace lo mismo);
+- `herdr-app do git-panel.reset` lo reinicia desde cualquier lugar;
+- pasados 11 minutos, más que cualquier timeout de git, se reinicia solo.
+
+Reiniciar olvida la operación, la cola de escrituras y las hojas abiertas, y vuelve a leer el repositorio, sin reiniciar Herdr. Un pull reiniciado durante el fetch no sigue con el merge.
+
 ### Actualización con agentes
 
 - Vigila con `watchFolder` la carpeta del worktree y el `git-common-dir`, que es donde viven las refs que comparten todos los worktrees.
